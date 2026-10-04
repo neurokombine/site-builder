@@ -104,3 +104,78 @@ class БезЗапросов(unittest.TestCase):
             код = молва.main(["--профиль", "анна", "--замер"], печать=вывод.append)
             self.assertEqual(код, 1)
             self.assertIn("запросы.json", " ".join(вывод))
+
+
+class Замер(unittest.TestCase):
+    """main(--замер) с подставным `снять`: ни браузер, ни Chrome не трогаются."""
+
+    def setUp(self):
+        self._т = tempfile.TemporaryDirectory()
+        self.addCleanup(self._т.cleanup)
+        self.профили = Path(self._т.name)
+        (self.профили / "анна").mkdir()
+        self.файл = self.профили / "анна" / "profile.json"
+        self.файл.write_text('{"автор": {"имя": "Анна Петрова"}}', encoding="utf-8")
+        (self.профили / "анна" / "молва").mkdir()
+        (self.профили / "анна" / "молва" / "запросы.json").write_text(
+            json.dumps(ДВЕНАДЦАТЬ, ensure_ascii=False), encoding="utf-8")
+        for имя, значение in (("ПРОФИЛИ", self.профили), ("снять", None)):
+            старое = getattr(молва, имя)
+            self.addCleanup(setattr, молва, имя, старое)
+        молва.ПРОФИЛИ = self.профили
+        import кисть
+        старый = кисть.найти_chrome
+        self.addCleanup(setattr, кисть, "найти_chrome", старый)
+        кисть.найти_chrome = lambda *а, **к: "/нет/такого/chrome"
+
+    def запустить(self, *доп):
+        вывод = []
+        код = молва.main(["--профиль", "анна", "--замер", *доп], печать=вывод.append)
+        return код, " ".join(вывод)
+
+    def test_дата_следующего_замера_пишется_и_без_режима(self):
+        молва.снять = lambda *а, **к: []
+        код, _ = self.запустить()
+        self.assertEqual(код, 0)
+        данные = json.loads(self.файл.read_text(encoding="utf-8"))
+        self.assertEqual(данные["молва"]["следующий_замер"], молва.следующий_замер(молва.сегодня_мск()))
+        self.assertEqual(данные["молва"]["режим"], "")
+
+    def test_режим_не_трогаем(self):
+        молва.снять = lambda *а, **к: []
+        self.файл.write_text('{"молва": {"режим": "выключен"}}', encoding="utf-8")
+        self.запустить()
+        данные = json.loads(self.файл.read_text(encoding="utf-8"))
+        self.assertEqual(данные["молва"]["режим"], "выключен")
+        self.assertTrue(данные["молва"]["следующий_замер"])
+
+    def test_итог_пишется_после_каждого_ответа_и_с_номерами(self):
+        папки = []
+
+        def подставной(запросы, системы, папка, chrome, печать=print, номера=None, после_ответа=None):
+            папки.append(папка)
+            папка.mkdir(parents=True, exist_ok=True)
+            после_ответа([])
+            self.assertTrue((папка / "итог.json").is_file())   # файл есть ещё до конца замера
+            return []
+        молва.снять = подставной
+        self.запустить("--только", "1,9")
+        итог = json.loads((папки[0] / "итог.json").read_text(encoding="utf-8"))
+        self.assertEqual(итог["номера"], [1, 9])
+
+    def test_сломанный_profile_json_код_1_без_traceback(self):
+        self.файл.write_text("{не json", encoding="utf-8")
+        код, текст = self.запустить()
+        self.assertEqual(код, 1)
+        self.assertIn("повреждён", текст)
+
+    def test_любая_беда_снятия_код_2_и_пустая_папка_убрана(self):
+        def упал(запросы, системы, папка, chrome, печать=print, номера=None, после_ответа=None):
+            папка.mkdir(parents=True, exist_ok=True)
+            raise ValueError("что-то странное")
+        молва.снять = упал
+        код, текст = self.запустить()
+        self.assertEqual(код, 2)
+        self.assertIn("ValueError", текст)
+        self.assertIn("--канал", текст)
+        self.assertEqual(list((self.профили / "анна" / "молва").glob("20*")), [])

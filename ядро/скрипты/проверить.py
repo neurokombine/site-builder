@@ -1892,7 +1892,7 @@ def _ссылка_для_сверки(ссылка: str) -> str:
     except ValueError:
         return ""
     хост = части.netloc.lower().removeprefix("www.")
-    return f"{хост}{части.path.rstrip('/')}" if хост else ""
+    return f"{хост}{части.path.rstrip('/').lower()}" if хост else ""
 
 
 def находки_по_сущности(разметка: dict) -> list[dict]:
