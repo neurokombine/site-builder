@@ -46,6 +46,22 @@ class Пора(unittest.TestCase):
         self.assertFalse(ок); self.assertIn("идёт", почему)
 
 
+class Попытка(unittest.TestCase):
+    def setUp(self):
+        self.т = tempfile.TemporaryDirectory(); self.корень = Path(self.т.name)
+        self.addCleanup(self.т.cleanup)
+
+    def test_метка_сегодня_не_пора(self):
+        мр.записать_попытку(self.корень, "2026-11-03", 2, "Chrome не нашёлся")
+        ок, почему = мр.пора_ли(ВКЛ, datetime(2026, 11, 3, 13, 0, tzinfo=МСК), self.корень)
+        self.assertFalse(ок); self.assertIn("уже пробовали", почему); self.assertIn("Chrome", почему)
+
+    def test_метка_вчера_пора(self):
+        мр.записать_попытку(self.корень, "2026-11-02", 2, "x")
+        ок, почему = мр.пора_ли(ВКЛ, datetime(2026, 11, 3, 13, 0, tzinfo=МСК), self.корень)
+        self.assertTrue(ок, почему)
+
+
 class Замок(unittest.TestCase):
     def test_второй_не_берёт_пока_жив(self):
         with tempfile.TemporaryDirectory() as т:

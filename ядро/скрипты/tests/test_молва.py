@@ -167,6 +167,50 @@ class ЕслиПора(unittest.TestCase):
         self.assertFalse((self.профили / "анна" / "молва" / self.мр.ЗАМОК).exists())
         self.assertIn("не снялся", self.увед[0])
 
+    def _по_расписанию(self):
+        self.файл.write_text('{"молва": {"режим": "включён", "следующий_замер": "2000-01-01"}}', encoding="utf-8")
+        self.мр.ЧАС_ЗАПУСКА_МСК, старый = 0, self.мр.ЧАС_ЗАПУСКА_МСК
+        self.addCleanup(setattr, self.мр, "ЧАС_ЗАПУСКА_МСК", старый)
+        self.метка = self.профили / "анна" / "молва" / self.мр.ПОПЫТКА
+
+    def test_сбой_два_раза_подряд_браузер_один_раз(self):
+        self._по_расписанию()
+        вызовов = []
+        def упал(*а, **к):
+            вызовов.append(1)
+            raise ValueError("x")
+        молва.снять = упал
+        код, _ = self.запустить()
+        self.assertEqual(код, 2); self.assertTrue(self.метка.is_file())
+        код, текст = self.запустить()
+        self.assertEqual(код, 0); self.assertIn("Не пора", текст); self.assertIn("уже пробовали", текст)
+        self.assertEqual(len(вызовов), 1); self.assertEqual(len(self.увед), 1)
+
+    def test_ручной_замер_метку_игнорирует(self):
+        self._по_расписанию()
+        self.мр.записать_попытку(self.метка.parent, молва.сегодня_мск(), 2, "x")
+        молва.снять = lambda *а, **к: []
+        вывод = []
+        код = молва.main(["--профиль", "анна", "--замер"], печать=вывод.append)
+        self.assertEqual(код, 0)
+
+    def test_без_запросов_код_1_одно_уведомление_и_метка(self):
+        self._по_расписанию()
+        (self.профили / "анна" / "молва" / "запросы.json").unlink()
+        код, _ = self.запустить()
+        self.assertEqual(код, 1)
+        self.assertEqual(len(self.увед), 1); self.assertIn("не начался", self.увед[0])
+        self.assertTrue(self.метка.is_file())
+        self.запустить()
+        self.assertEqual(len(self.увед), 1)
+
+    def test_успех_убирает_метку(self):
+        self._по_расписанию()
+        self.мр.записать_попытку(self.метка.parent, "2000-01-01", 2, "x")
+        молва.снять = lambda *а, **к: []
+        код, _ = self.запустить()
+        self.assertEqual(код, 0); self.assertFalse(self.метка.exists())
+
     def test_расписание_статус_не_падает(self):
         вывод = []
         код = молва.main(["--профиль", "анна", "--расписание", "статус"], печать=вывод.append)
