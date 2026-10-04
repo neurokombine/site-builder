@@ -18,6 +18,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -31,6 +33,9 @@ import глаза  # noqa: E402  (МСК)
 ЗАМОК = ".идёт"
 ЗАМОК_УСТАРЕЛ_Ч = 3
 ПОПЫТКА = ".попытка"   # {"дата", "код", "почему"}: сегодня уже пробовали и не вышло (код 1 или 2)
+ЖУРНАЛ = "расписание.log"
+МОЛЧАНИЕ_Ч = 2        # задача старше этого и ни одной строки в журнале за это время — подозрение
+СТРОКА_ЖУРНАЛА = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) МСК · ")
 ПРЕФИКС_МЕТКИ = "ru.sborshchik-saitov.molva."
 ЗАГОЛОВОК = "Как о вас говорят"
 
@@ -81,6 +86,68 @@ def отпустить_замок(корень: Path) -> None:
         (корень / ЗАМОК).unlink()
     except OSError:
         pass
+
+
+def замок_держится(корень: Path, сейчас: datetime, pid_жив=_pid_жив) -> bool:
+    return _замок_держится(корень, сейчас, pid_жив)
+
+
+# ── журнал: по одной строке на каждую проверку, время московское на любой системе ──
+def строка_журнала(сейчас: datetime, текст: str) -> str:
+    return f"{сейчас.astimezone(глаза.МСК).strftime('%Y-%m-%d %H:%M')} МСК · {текст}"
+
+
+def записать_в_журнал(корень: Path, сейчас: datetime, текст: str) -> None:
+    try:
+        корень.mkdir(parents=True, exist_ok=True)
+        with (корень / ЖУРНАЛ).open("a", encoding="utf-8") as ф:
+            ф.write(строка_журнала(сейчас, " ".join(str(текст).split())) + "\n")
+    except OSError:
+        pass                           # журнал не повод ронять замер
+
+
+def последняя_строка_журнала(корень: Path) -> datetime | None:
+    """Время последней нашей строки (с меткой МСК); строки launchd/traceback пропускаем."""
+    try:
+        строки = (корень / ЖУРНАЛ).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for с in reversed(строки):
+        м = СТРОКА_ЖУРНАЛА.match(с)
+        if м:
+            try:
+                return datetime.fromisoformat(f"{м.group(1)}T{м.group(2)}:{м.group(3)}:00").replace(tzinfo=глаза.МСК)
+            except ValueError:
+                continue
+    return None
+
+
+def запуски_молчат(plist_mtime: datetime | None, последняя_строка: datetime | None, сейчас: datetime) -> bool:
+    """Задача стоит дольше двух часов, а в журнале за эти два часа нет ни строки — значит, не запускается
+    (на macOS так бывает, когда система не пускает задачу в «Документы»)."""
+    if plist_mtime is None:
+        return False
+    граница = timedelta(hours=МОЛЧАНИЕ_Ч)
+    if сейчас - plist_mtime <= граница:
+        return False
+    return последняя_строка is None or сейчас - последняя_строка > граница
+
+
+def текст_статуса(имя: str, корень_молвы: Path, сейчас: datetime, *, платформа: str = sys.platform,
+                  запуск=subprocess.run, дом: Path | None = None) -> str:
+    if not стоит_ли(имя, платформа=платформа, запуск=запуск, дом=дом):
+        return "Расписание не поставлено — `молва.py --расписание вкл`."
+    текст = "Расписание: стоит — раз в час система проверяет, не пора ли."
+    if платформа == "darwin":
+        try:
+            m = datetime.fromtimestamp(_путь_plist(имя, дом or Path.home()).stat().st_mtime, глаза.МСК)
+        except OSError:
+            m = None
+        if запуски_молчат(m, последняя_строка_журнала(корень_молвы), сейчас):
+            текст += (" Внимание: задача стоит, но не запускалась больше двух часов: возможно, macOS не пускает её "
+                      "к папке «Документы» — см. ЕСЛИ-СЛОМАЛОСЬ.md. Питон, которому нужно разрешение: "
+                      f"{sys.executable}.")
+    return текст
 
 
 # ── пометка «сегодня пробовали» ───────────────────────────────────────────────
@@ -183,7 +250,15 @@ def plist(метка: str, python, скрипт, имя: str, корень_ре�
 """
 
 
+def питон_без_окна(python) -> Path:
+    """На Windows рядом с python.exe лежит pythonw.exe — он не мигает чёрным окном каждый час."""
+    p = Path(python)
+    w = p.with_name("pythonw.exe")
+    return w if p.name.lower() == "python.exe" and w.is_file() else p
+
+
 def команда_schtasks(метка: str, python, скрипт, имя: str) -> list[str]:
+    python = питон_без_окна(python)
     return ["schtasks", "/Create", "/SC", "HOURLY", "/TN", метка, "/TR",
             f'"{python}" "{скрипт}" --профиль "{имя}" --замер --если-пора', "/F"]
 
@@ -206,7 +281,7 @@ def включить(имя: str, данные: dict, корень_молвы: P
     if молва.get("режим") != "включён":
         return 1, "Сначала включите режим: в профиле молва.режим = включён (или скажите это агенту)."
     дом = дом or Path.home()
-    python, скрипт, журнал = Path(sys.executable), _скрипт(), корень_молвы / "расписание.log"
+    python, скрипт, журнал = Path(sys.executable), _скрипт(), корень_молвы / ЖУРНАЛ
     м = метка(имя)
     if платформа == "darwin":
         файл = _путь_plist(имя, дом)
@@ -229,8 +304,9 @@ def включить(имя: str, данные: dict, корень_молвы: P
             return 1, f"Не получилось поставить расписание: {(ответ.stderr or ответ.stdout or '').strip()}."
         return 0, ("Расписание поставлено: раз в час система проверяет, не пора ли. "
                    f"Замер сам стартует в {ЧАС_ЗАПУСКА_МСК}:00 по Москве или позже, когда подойдёт дата.")
-    строка = (f"0 * * * * cd {_корень_репо()} && {python} {скрипт} --профиль {имя} "
-              f"--замер --если-пора >> {журнал} 2>&1")
+    q = shlex.quote
+    строка = (f"0 * * * * cd {q(str(_корень_репо()))} && {q(str(python))} {q(str(скрипт))} --профиль {q(имя)} "
+              f"--замер --если-пора >> {q(str(журнал))} 2>&1")
     return 1, ("На этой системе расписание сам не ставлю. Добавьте в crontab (команда `crontab -e`) "
                f"одну строку:\n{строка}")
 

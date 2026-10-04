@@ -109,6 +109,28 @@ class СтатусРазбора(unittest.TestCase):
         self.assertIn("не поставлено", с)
 
 
+class СтатусЗамок(unittest.TestCase):
+    def test_замер_идёт_вместо_пора(self):
+        import молва_расписание as мр
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т)
+            сейчас = datetime(2026, 11, 3, 13, 0, tzinfo=timezone.utc)
+            мр.взять_замок(к, сейчас, pid_жив=lambda p: True)
+            с = молва.статус({"молва": {"режим": "включён", "следующий_замер": "2026-11-03"}},
+                             "2026-11-03", к, None, сейчас, lambda p: True)
+            self.assertIn("Замер идёт прямо сейчас", с); self.assertNotIn("пора снимать", с)
+
+    def test_повтор_дня_с_разбором_в_первой_папке(self):
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т)
+            for н in ("2026-10-04", "2026-10-04-2"):
+                (к / н).mkdir(); (к / н / "итог.json").write_text("{}", encoding="utf-8")
+            (к / "2026-10-04" / "разбор.md").write_text("x", encoding="utf-8")
+            self.assertEqual(молва._ждёт_разбора(к), "")
+            (к / "2026-10-04" / "разбор.md").unlink()
+            self.assertEqual(молва._ждёт_разбора(к), "2026-10-04-2")
+
+
 class ЕслиПора(unittest.TestCase):
     def setUp(self):
         self._т = tempfile.TemporaryDirectory()
@@ -210,6 +232,52 @@ class ЕслиПора(unittest.TestCase):
         молва.снять = lambda *а, **к: []
         код, _ = self.запустить()
         self.assertEqual(код, 0); self.assertFalse(self.метка.exists())
+
+    def test_журнал_не_пора_строка_с_мск(self):
+        молва.снять = lambda *а, **к: []
+        self.запустить()
+        журнал = (self.профили / "анна" / "молва" / "расписание.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(журнал), 1)
+        self.assertRegex(журнал[0], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2} МСК · не пора: режим не включён$")
+
+    def test_журнал_пора_с_кодом_и_итогом(self):
+        self._по_расписанию()
+        молва.снять = lambda *а, **к: []
+        self.запустить()
+        журнал = (self.профили / "анна" / "молва" / "расписание.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(журнал), 1)
+        self.assertRegex(журнал[0], r" МСК · пора → код 0 · Сравнение:")
+
+    def test_неожиданное_падение_код_2_метка_одно_уведомление(self):
+        self._по_расписанию()
+        старый = молва._замер
+        self.addCleanup(setattr, молва, "_замер", старый)
+        def упал(*а, **к):
+            raise KeyError("x")
+        молва._замер = упал
+        код, текст = self.запустить()
+        self.assertEqual(код, 2)
+        self.assertIn("KeyError", текст)
+        self.assertTrue(self.метка.is_file()); self.assertEqual(len(self.увед), 1)
+        self.assertFalse((self.профили / "анна" / "молва" / self.мр.ЗАМОК).exists())
+        журнал = (self.профили / "анна" / "молва" / "расписание.log").read_text(encoding="utf-8")
+        self.assertIn("пора → код 2", журнал)
+
+    def test_ручной_замер_при_замке_не_стартует(self):
+        молва.снять = lambda *а, **к: self.fail("браузер не должен трогаться")
+        корень = self.профили / "анна" / "молва"
+        self.мр.взять_замок(корень, datetime.now(timezone.utc), pid_жив=lambda p: True)
+        код = молва.main(["--профиль", "анна", "--замер"], печать=(вывод := []).append)
+        self.assertEqual(код, 0); self.assertIn("Замер уже идёт", " ".join(вывод))
+        self.assertTrue((корень / self.мр.ЗАМОК).exists())     # чужой замок не тронут
+
+    def test_ручной_замер_берёт_и_отпускает_замок(self):
+        корень = self.профили / "анна" / "молва"
+        видели = []
+        молва.снять = lambda *а, **к: (видели.append((корень / self.мр.ЗАМОК).exists()), [])[1]
+        код = молва.main(["--профиль", "анна", "--замер"], печать=lambda *_: None)
+        self.assertEqual(код, 0); self.assertEqual(видели, [True])
+        self.assertFalse((корень / self.мр.ЗАМОК).exists())
 
     def test_расписание_статус_не_падает(self):
         вывод = []

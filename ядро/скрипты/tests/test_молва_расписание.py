@@ -133,6 +133,61 @@ class Установка(unittest.TestCase):
         self.assertEqual(код, 1); self.assertIn("crontab", текст)
 
 
+class Молчание(unittest.TestCase):
+    СЕЙЧАС = datetime(2026, 11, 3, 15, 0, tzinfo=МСК)
+
+    def test_молчат(self):
+        старый = self.СЕЙЧАС - timedelta(hours=5)
+        self.assertTrue(мр.запуски_молчат(старый, None, self.СЕЙЧАС))
+        self.assertTrue(мр.запуски_молчат(старый, self.СЕЙЧАС - timedelta(hours=3), self.СЕЙЧАС))
+
+    def test_не_молчат(self):
+        старый = self.СЕЙЧАС - timedelta(hours=5)
+        self.assertFalse(мр.запуски_молчат(старый, self.СЕЙЧАС - timedelta(minutes=50), self.СЕЙЧАС))
+        self.assertFalse(мр.запуски_молчат(self.СЕЙЧАС - timedelta(minutes=30), None, self.СЕЙЧАС))
+        self.assertFalse(мр.запуски_молчат(None, None, self.СЕЙЧАС))
+
+    def test_журнал_строка_и_разбор(self):
+        сейчас = datetime(2026, 11, 3, 23, 30, tzinfo=timezone.utc)      # 02:30 МСК 4 ноября
+        self.assertEqual(мр.строка_журнала(сейчас, "не пора: режим не включён"),
+                         "2026-11-04 02:30 МСК · не пора: режим не включён")
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т)
+            self.assertIsNone(мр.последняя_строка_журнала(к))
+            мр.записать_в_журнал(к, сейчас, "пора → код 0 · готово")
+            with (к / мр.ЖУРНАЛ).open("a", encoding="utf-8") as ф:
+                ф.write("Traceback чужой\n")
+            self.assertEqual(мр.последняя_строка_журнала(к), datetime(2026, 11, 4, 2, 30, tzinfo=МСК))
+
+    def test_статус_mac_предупреждает(self):
+        with tempfile.TemporaryDirectory() as т:
+            дом = Path(т)
+            ф = мр._путь_plist("анна", дом); ф.parent.mkdir(parents=True); ф.write_text("x", encoding="utf-8")
+            старый = (datetime.now(МСК) - timedelta(hours=5)).timestamp()
+            os.utime(ф, (старый, старый))
+            текст = мр.текст_статуса("анна", дом / "молва", datetime.now(МСК), платформа="darwin", дом=дом)
+            self.assertIn("не запускалась больше двух часов", текст); self.assertIn("ЕСЛИ-СЛОМАЛОСЬ.md", текст)
+            self.assertIn(sys.executable, текст)
+            мр.записать_в_журнал(дом / "молва", datetime.now(МСК), "не пора: x")
+            self.assertNotIn("не запускалась", мр.текст_статуса(
+                "анна", дом / "молва", datetime.now(МСК), платформа="darwin", дом=дом))
+
+
+class Окружение(unittest.TestCase):
+    def test_pythonw_если_есть(self):
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т); (к / "python.exe").write_text("", encoding="utf-8")
+            self.assertEqual(мр.питон_без_окна(к / "python.exe"), к / "python.exe")
+            (к / "pythonw.exe").write_text("", encoding="utf-8")
+            self.assertEqual(мр.питон_без_окна(к / "python.exe"), к / "pythonw.exe")
+            self.assertIn("pythonw.exe", мр.команда_schtasks("ru.x", к / "python.exe", "m.py", "анна")[7])
+
+    def test_crontab_с_кавычками(self):
+        код, текст = мр.включить("Анна Петрова", {"молва": {"режим": "включён"}}, Path("/tmp/мой каталог"),
+                                 платформа="linux", запуск=None, дом=Path("/tmp"))
+        self.assertIn("'Анна Петрова'", текст); self.assertIn("'/tmp/мой каталог/расписание.log'", текст)
+
+
 class Уведомление(unittest.TestCase):
     def test_mac(self):
         вызовы = []
