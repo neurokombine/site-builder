@@ -1498,6 +1498,17 @@ class ПоискСеоТесты(unittest.TestCase):
                              "репетитор по математике")
             self.assertEqual(собрать.найти_заглушки(html), [])
 
+    def test_подтверждение_bing_в_голове_и_без_кода_строки_нет(self):
+        with tempfile.TemporaryDirectory() as д:
+            html, _, _ = self._собрать(д, поля_поиска="- Подтверждение Bing: КОД123\n")
+            self.assertIn('<meta name="msvalidate.01" content="КОД123">', html)
+        with tempfile.TemporaryDirectory() as д:
+            html, _, _ = self._собрать(д, поля_поиска="- Подтверждение Bing: нет\n")
+            self.assertNotIn("msvalidate.01", html)
+        with tempfile.TemporaryDirectory() as д:
+            html, _, _ = self._собрать(д)
+            self.assertNotIn("msvalidate.01", html)
+
     def test_поля_поиска_пустые_по_умолчанию(self):
         поиск = собрать.прочитать_поиск(None)
         self.assertEqual((поиск["главный_запрос"], поиск["яндекс_код"], поиск["гугл_код"]), ("", "", ""))
@@ -1526,3 +1537,78 @@ class ПоискСеоТесты(unittest.TestCase):
             self.assertEqual(ld["image"], "https://мой.рф/img/me.webp")
             ld = json.loads(собрать.разметка_автора(данные, "", img).split("\n", 1)[1].rsplit("\n", 1)[0])
             self.assertNotIn("image", ld)   # без адреса путь не расшифровать — не выдумываем
+
+
+class РазметкаСущности(unittest.TestCase):
+    @staticmethod
+    def _ld(данные, адрес="https://пример.рф/"):
+        блок = собрать.разметка_автора(данные, адрес)
+        return json.loads(блок.split("\n", 1)[1].rsplit("\n", 1)[0])
+
+    def test_без_сущности_прежний_вид(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"}})
+        self.assertEqual(ld["@type"], "Person")
+        self.assertEqual(ld["@id"], "https://пример.рф/#person")
+        self.assertNotIn("alternateName", ld)
+        self.assertNotIn("@graph", ld)
+
+    def test_написания_в_alternateName_без_имени_и_повторов(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"},
+                       "сущность": {"написания": ["Anna Petrova", " ", "Анна Петрова", "Anna Petrova"]}})
+        self.assertEqual(ld["alternateName"], ["Anna Petrova"])
+
+    def test_абзац_без_организации_становится_описанием_человека(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова", "био": "старое био"},
+                       "сущность": {"канонический_абзац": "Анна Петрова — фотограф в Казани с 2019 года."}})
+        self.assertEqual(ld["description"], "Анна Петрова — фотограф в Казани с 2019 года.")
+
+    def test_организация_и_основатель(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"},
+                       "сущность": {"канонический_абзац": "Студия свадебной съёмки в Казани с 2019 года.",
+                                    "организация": {"название": "Студия «Пример»",
+                                                    "написания": ["Studio Primer"], "адрес": "пример.рф"},
+                                    "связь_с_организацией": "основатель"}})
+        self.assertEqual(ld["@context"], "https://schema.org")
+        человек, орг = ld["@graph"]
+        self.assertEqual(человек["@type"], "Person")
+        self.assertNotIn("@context", человек)
+        self.assertEqual(орг["@type"], "Organization")
+        self.assertEqual(орг["@id"], "https://пример.рф/#org")
+        self.assertEqual(орг["name"], "Студия «Пример»")
+        self.assertEqual(орг["alternateName"], ["Studio Primer"])
+        self.assertEqual(орг["url"], "https://пример.рф/")
+        self.assertEqual(орг["description"], "Студия свадебной съёмки в Казани с 2019 года.")
+        self.assertEqual(орг["founder"], {"@id": "https://пример.рф/#person"})
+        self.assertNotIn("description", человек)   # абзац живёт на организации, не копируется
+
+    def test_работает_даёт_worksFor(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"},
+                       "сущность": {"организация": {"название": "Студия «Пример»"},
+                                    "связь_с_организацией": "работает"}})
+        человек, орг = ld["@graph"]
+        self.assertEqual(человек["worksFor"], {"@id": "https://пример.рф/#org"})
+        self.assertNotIn("founder", орг)
+
+    def test_пустая_связь_не_связывает(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"},
+                       "сущность": {"организация": {"название": "Студия «Пример»"}}})
+        человек, орг = ld["@graph"]
+        self.assertNotIn("worksFor", человек)
+        self.assertNotIn("founder", орг)
+
+    def test_только_организация_без_имени(self):
+        ld = self._ld({"автор": {"имя": ""}, "сущность": {"организация": {"название": "Студия «Пример»"}}})
+        self.assertEqual(ld["@type"], "Organization")
+
+    def test_без_адреса_нет_id(self):
+        ld = self._ld({"автор": {"имя": "Анна Петрова"}}, адрес="")
+        self.assertNotIn("@id", ld)
+
+
+class ПодтверждениеBing(unittest.TestCase):
+    def test_поле_поиска_знает_bing(self):
+        self.assertEqual(собрать.ПОЛЯ_ПОИСКА["подтверждение bing"], "бинг_код")
+
+    def test_каркас_несёт_слот(self):
+        каркас = (собрать.БЛОКИ / "каркас.html").read_text(encoding="utf-8")
+        self.assertIn('<meta name="msvalidate.01" content="{{БИНГ_КОД}}">', каркас)
