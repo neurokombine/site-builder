@@ -475,3 +475,27 @@ class ОбразцоваяРаботаВживуюТесты(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ТестШрифтыПлощадки(unittest.TestCase):
+    """Шрифты в блоке площадки не держат показ, а то, что площадка грузит сама, не тянем второй раз."""
+
+    ГУГЛ = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700'
+            '&family=Open+Sans:wght@400;600&display=swap">')
+
+    def test_getcourse_без_open_sans(self):
+        html = выгрузить.шрифты_для_площадки([self.ГУГЛ], "getcourse")
+        self.assertIn("family=Montserrat", html)
+        self.assertNotIn("Open+Sans", html)
+        self.assertIn("display=swap", html)
+
+    def test_не_держит_показ(self):
+        html = выгрузить.шрифты_для_площадки([self.ГУГЛ], "tilda")
+        self.assertNotIn('<link rel="stylesheet"', html.split("<noscript>")[0])
+        self.assertIn("createElement('link')", html)
+        self.assertIn("<noscript><link rel=\"stylesheet\"", html)
+        self.assertIn("Open+Sans", html)
+
+    def test_одни_шрифты_площадки_ссылки_нет(self):
+        ссылка = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400&display=swap">'
+        self.assertEqual(выгрузить.шрифты_для_площадки([ссылка], "getcourse"), "")
