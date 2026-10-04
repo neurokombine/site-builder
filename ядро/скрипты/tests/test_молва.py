@@ -91,6 +91,89 @@ class Статус(unittest.TestCase):
         self.assertIn("2026-11-03", с)
 
 
+class СтатусРазбора(unittest.TestCase):
+    def test_ждёт_разбора(self):
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т); (к / "2026-10-04").mkdir(); (к / "2026-10-04" / "итог.json").write_text("{}", encoding="utf-8")
+            с = молва.статус({"молва": {"режим": "включён", "следующий_замер": "2026-11-03"}}, "2026-10-05", к, True)
+            self.assertIn("ждёт разбора", с); self.assertIn("Расписание: стоит", с)
+
+    def test_разобран(self):
+        with tempfile.TemporaryDirectory() as т:
+            к = Path(т); п = к / "2026-10-04"; п.mkdir()
+            (п / "итог.json").write_text("{}", encoding="utf-8"); (п / "разбор.md").write_text("x", encoding="utf-8")
+            self.assertNotIn("ждёт разбора", молва.статус({}, "2026-10-05", к))
+
+    def test_не_поставлено(self):
+        с = молва.статус({}, "2026-10-05", None, False)
+        self.assertIn("не поставлено", с)
+
+
+class ЕслиПора(unittest.TestCase):
+    def setUp(self):
+        self._т = tempfile.TemporaryDirectory()
+        self.addCleanup(self._т.cleanup)
+        self.профили = Path(self._т.name)
+        (self.профили / "анна" / "молва").mkdir(parents=True)
+        self.файл = self.профили / "анна" / "profile.json"
+        self.файл.write_text('{"молва": {"режим": "", "следующий_замер": "2026-11-03"}}', encoding="utf-8")
+        (self.профили / "анна" / "молва" / "запросы.json").write_text(
+            json.dumps(ДВЕНАДЦАТЬ, ensure_ascii=False), encoding="utf-8")
+        for имя in ("ПРОФИЛИ", "снять"):
+            self.addCleanup(setattr, молва, имя, getattr(молва, имя))
+        молва.ПРОФИЛИ = self.профили
+        import молва_расписание as мр
+        self.мр = мр
+        self.addCleanup(setattr, мр, "уведомить", мр.уведомить)
+        self.увед = []
+        мр.уведомить = lambda текст, *а, **к: self.увед.append(текст)
+        import кисть
+        self.addCleanup(setattr, кисть, "найти_chrome", кисть.найти_chrome)
+        кисть.найти_chrome = lambda *а, **к: "/нет/chrome"
+
+    def запустить(self, *доп):
+        вывод = []
+        код = молва.main(["--профиль", "анна", "--замер", "--если-пора", *доп], печать=вывод.append)
+        return код, " ".join(вывод)
+
+    def test_не_пора_браузер_не_трогается(self):
+        def нельзя(*а, **к):
+            raise AssertionError("браузер не должен трогаться")
+        молва.снять = нельзя
+        код, текст = self.запустить()
+        self.assertEqual(код, 0)
+        self.assertIn("Не пора", текст); self.assertIn("не включён", текст)
+        self.assertEqual(self.увед, [])
+
+    def test_пора_снимает_уведомляет_и_отпускает_замок(self):
+        self.файл.write_text('{"молва": {"режим": "включён", "следующий_замер": "2000-01-01"}}', encoding="utf-8")
+        self.мр.ЧАС_ЗАПУСКА_МСК, старый = 0, self.мр.ЧАС_ЗАПУСКА_МСК
+        self.addCleanup(setattr, self.мр, "ЧАС_ЗАПУСКА_МСК", старый)
+        молва.снять = lambda *а, **к: []
+        код, текст = self.запустить()
+        self.assertEqual(код, 0, текст)
+        self.assertEqual(len(self.увед), 1); self.assertIn("Замер снят", self.увед[0])
+        self.assertFalse((self.профили / "анна" / "молва" / self.мр.ЗАМОК).exists())
+
+    def test_замок_отпускается_даже_при_падении(self):
+        self.файл.write_text('{"молва": {"режим": "включён", "следующий_замер": "2000-01-01"}}', encoding="utf-8")
+        self.мр.ЧАС_ЗАПУСКА_МСК, старый = 0, self.мр.ЧАС_ЗАПУСКА_МСК
+        self.addCleanup(setattr, self.мр, "ЧАС_ЗАПУСКА_МСК", старый)
+        def упал(*а, **к):
+            raise ValueError("x")
+        молва.снять = упал
+        код, _ = self.запустить()
+        self.assertEqual(код, 2)
+        self.assertFalse((self.профили / "анна" / "молва" / self.мр.ЗАМОК).exists())
+        self.assertIn("не снялся", self.увед[0])
+
+    def test_расписание_статус_не_падает(self):
+        вывод = []
+        код = молва.main(["--профиль", "анна", "--расписание", "статус"], печать=вывод.append)
+        self.assertEqual(код, 0)
+        self.assertIn("Расписание", " ".join(вывод))
+
+
 class БезЗапросов(unittest.TestCase):
     def test_замер_без_запросов_код_1_и_подсказка(self):
         with tempfile.TemporaryDirectory() as т:
